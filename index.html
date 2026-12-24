@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1E40AF">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-ZBFpvz5DvZYoDiWM11Llb3Ms3B9m66cE6XlhIGMX5W4=' 'sha256-cZhGosiiQuIgXAIHLDhubDtJspgUD+n6Qn3gcyBnX+s='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-ZBFpvz5DvZYoDiWM11Llb3Ms3B9m66cE6XlhIGMX5W4=' 'sha256-gFG7yk1HM6AFYpCdVnJNqPtSmsnA4FV1Px4v+fmI5Rw='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="./manifest.webmanifest">
@@ -487,8 +487,9 @@ input[type="range"]{accent-color:var(--accent);min-height:32px;height:32px;paddi
 "use strict";
 /* ---------- storage (stays on this phone; nothing is sent anywhere) ---------- */
 const KEY = "myfinance.v1";
-const APP_VERSION = "2.12.7";
+const APP_VERSION = "2.12.8";
 const RELEASES = [
+  {v:"2.12.8", d:"2026-12-25", notes:"Forex cards can now be used in transfers between your accounts, and the chosen wallet is updated."},
   {v:"2.12.7", d:"2026-12-25", notes:"Tap a home summary figure to see the accounts, people, investments or transactions behind it."},
   {v:"2.12.6", d:"2026-11-22", notes:"PDF buttons on a section open that report directly. A short report starts on the first page instead of a blank cover. Lending summaries again show principal, interest, the amount outstanding and the transactions. The complete report still asks what to include. The vault and CSV exports are unchanged."},
   {v:"2.12.5", d:"2026-11-22", notes:"PDF reports open in a preview with page controls before you print or save. You choose the sections, dates and layout first. The printed pages use the same report. Lending maths, the vault and CSV exports are unchanged."},
@@ -898,9 +899,7 @@ function migrate(){
         let net=0;
         for(const t of (S.txns||[])){
           if(t.status!=="posted" || t.forexAcct!==a.id || t.walletId!==id || t.forexMovementApplied===false) continue;
-          const amount=Math.abs(Number(t.amount||t.postings?.[0]?.amt)||0);
-          if(t.type==="expense") net-=amount;
-          else if(t.type==="refund") net+=amount;
+          net+=forexTxnDelta(t);
         }
         const opening=w.openingBalance!=null && Number.isFinite(Number(w.openingBalance))
           ? Number(w.openingBalance) : Number(bal)-net;
@@ -1229,9 +1228,7 @@ function forexWalletNetMovement(acctId, walletId){
   let net=0;
   for(const t of (S.txns||[])){
     if(t.status!=="posted" || t.forexAcct!==acctId || t.walletId!==walletId || t.forexMovementApplied===false) continue;
-    const amount=Math.abs(Number(t.amount||t.postings?.[0]?.amt)||0);
-    if(t.type==="expense") net-=amount;
-    else if(t.type==="refund") net+=amount;
+    net+=forexTxnDelta(t);
   }
   return Math.round(net*100)/100;
 }
@@ -1937,6 +1934,7 @@ function applyForexMovement(acctId, walletId, delta){
 }
 function forexTxnDelta(t){
   if(!t||!t.forexAcct||!t.walletId||t.forexMovementApplied===false) return 0;
+  if(t.type==="transfer") return Number((t.postings||[]).find(p=>p.acct===t.forexAcct)?.amt)||0;
   const amount=Math.abs(Number(t.amount||t.postings?.[0]?.amt)||0);
   if(t.type==="expense") return -amount;
   if(t.type==="refund") return amount;
@@ -1946,7 +1944,7 @@ function forexTxnMovement(t, reverse){
   if(!t) return true;
   if(t.forexMovementApplied===false) return true;
   if(!t.forexAcct&&!t.walletId) return true;
-  if(!t.forexAcct||!t.walletId||!["expense","refund"].includes(t.type)) return false;
+  if(!t.forexAcct||!t.walletId||!["expense","refund","transfer"].includes(t.type)) return false;
   const delta=forexTxnDelta(t);
   if(!delta) return false;
   return applyForexMovement(t.forexAcct,t.walletId,reverse?-delta:delta);
@@ -3411,9 +3409,9 @@ function addSheet(){
   const cats = sheetType==="income"?incomeCats():expenseCats();
   if(!chosenCat || !cats.includes(chosenCat)) chosenCat = cats[0];
   const purpose = sheetType==="income"?"in":(sheetType==="expense"?"expense":"out");
-  const fromPref = preferredPayId(sheetType==="transfer"?"either":purpose, (xferPrefill&&xferPrefill.from)||"");
+  const fromPref = preferredPayId(sheetType==="transfer"?(xferMode==="external"?"either":"transfer"):purpose, (xferPrefill&&xferPrefill.from)||"");
   const other = S.accounts.find(a=>a.id!==fromPref && payAccountAllowed(a,"either"));
-  const toPref = preferredPayId("either", (xferPrefill&&xferPrefill.to)||(other?other.id:""));
+  const toPref = preferredPayId("transfer", (xferPrefill&&xferPrefill.to)||(other?other.id:""));
   xferPrefill=null;
   const chips = sheetType==="transfer" ? [500,1000,2000,5000,10000] : [50,100,200,500,1000,2000,5000];
   const catKind = sheetType==="income"?"income":"expense";
@@ -3440,8 +3438,8 @@ function addSheet(){
         <div id="recvWrap"></div>
       `:`
         <p class="muted" style="margin:10px 0 0">Self-transfer: only <b>your</b> bank, cash, or cards. Not income or expense.</p>
-        <label>From (your account)</label>${paySelectHtml("from", fromPref, "either")}
-        <label>To (your account)</label>${paySelectHtml("to", toPref, "either")}
+        <label>From (your account)</label>${paySelectHtml("from", fromPref, "transfer")}
+        <label>To (your account)</label>${paySelectHtml("to", toPref, "transfer")}
         <div id="recvWrap"></div>
       `}`:`
       <div class="row" style="margin-top:8px;align-items:center"><label style="margin:0">Category</label>
@@ -3472,8 +3470,19 @@ function addSheet(){
 }
 function updateRecv(){
   const w=$("#recvWrap"); if(!w) return;
-  const f=acct($("#from").value), t=acct($("#to").value);
-  w.innerHTML = (f&&t&&f.cur!==t.cur)?`<label>Amount received (${t.cur})</label><input id="recv" inputmode="decimal" placeholder="0">`:"";
+  const f=acct($("#from")?.value), t=acct($("#to")?.value);
+  const picked={from:$("#fromWallet")?.value, to:$("#toWallet")?.value}, typed=$("#recv")?.value||"";
+  let html="";
+  const curOf=(a,side,label)=>{
+    if(!a||a.type!=="forex") return a&&a.cur;
+    const list=forexWallets(a), sel=list.find(x=>x.id===picked[side])||list[0];
+    html+=`<label>${label}</label><select id="${side}Wallet">${list.map(x=>`<option value="${esc(x.id)}" ${x===sel?"selected":""}>${esc(x.cur)} · ${fmtHide(x.balance,x.cur)}</option>`).join("")}</select>`;
+    return sel&&sel.cur;
+  };
+  const fc=curOf(f,"from","From wallet"), tc=$("#to")?curOf(t,"to","To wallet"):null;
+  if(f&&t&&fc&&tc&&fc!==tc) html+=`<label>Amount received (${esc(tc)})</label><input id="recv" inputmode="decimal" placeholder="0">`;
+  w.innerHTML=html;
+  if(typed&&$("#recv")) $("#recv").value=typed;
 }
 
 function addSheet2(){
@@ -3794,6 +3803,7 @@ function acctUseScore(a){
 }
 function payPurposeTypes(purpose){
   if(purpose==="in") return ["bank","cash"];
+  if(purpose==="transfer") return ["bank","card","cash","forex"];
   if(purpose==="expense" || purpose==="forex-expense") return ["bank","card","cash","forex"];
   return ["bank","card","cash"];
 }
@@ -4750,6 +4760,7 @@ function giveTakeEditSheet(id){
 function txnEditSheet(id){
   const t=S.txns.find(x=>x.id===id);if(!t||t.status!=="posted")return;
   if(t.giveTake){ giveTakeEditSheet(id); return; }
+  if(t.type==="transfer"&&t.forexAcct){ alert("To change a Forex card transfer, void it and add it again."); return; }
   const p=(Array.isArray(t.postings)&&t.postings[0])||{},isTransfer=t.type==="transfer";
   const purpose=isTransfer?"either":(t.type==="income"?"in":"expense");
   const from=acct(p.acct);
@@ -4883,12 +4894,13 @@ function runCheck(){
       else if(!t.walletId||!(a.wallets||[]).some(w=>w.id===t.walletId)) issues.push("Forex transaction "+t.id+" references missing wallet");
       else{
         const w=a.wallets.find(x=>x.id===t.walletId);
-        if(!["expense","refund"].includes(t.type)) issues.push("Unsupported Forex transaction type "+t.type+" on "+t.id);
+        if(!["expense","refund","transfer"].includes(t.type)) issues.push("Unsupported Forex transaction type "+t.type+" on "+t.id);
+        const fp=(t.type==="transfer"&&(t.postings||[]).find(p=>p.acct===a.id))||t.postings?.[0];
         if(t.walletCur&&String(t.walletCur).toUpperCase()!==String(w.cur).toUpperCase()) issues.push("Forex transaction currency mismatch on "+t.id);
-        if(t.postings?.[0]?.acct!==a.id) issues.push("Forex transaction posting account mismatch on "+t.id);
-        const postingAmount=Math.abs(Number(t.postings?.[0]?.amt)||0);
+        if(!fp||fp.acct!==a.id) issues.push("Forex transaction posting account mismatch on "+t.id);
+        const postingAmount=Math.abs(Number(fp?.amt)||0);
         if(!Number.isFinite(Number(t.amount))||Math.abs(Number(t.amount)-postingAmount)>0.02) issues.push("Forex transaction amount mismatch on "+t.id);
-        if(String(t.postings?.[0]?.cur||"").toUpperCase()!==String(w.cur).toUpperCase()) issues.push("Forex posting currency mismatch on "+t.id);
+        if(String(fp?.cur||"").toUpperCase()!==String(w.cur).toUpperCase()) issues.push("Forex posting currency mismatch on "+t.id);
         if(t.type==="expense"&&Number(t.postings?.[0]?.amt)>=0) issues.push("Forex expense posting must be negative on "+t.id);
         if(t.type==="refund"&&Number(t.postings?.[0]?.amt)<=0) issues.push("Forex refund posting must be positive on "+t.id);
       }
@@ -6067,6 +6079,7 @@ document.addEventListener("click", e=>{
   if(e.target.closest(".pay-panel,.pay-trigger")) return;
   closePayPanels();
 }, true);
+document.addEventListener("change", e=>{ if(e.target&&(e.target.id==="fromWallet"||e.target.id==="toWallet")) updateRecv(); });
 document.addEventListener("keydown", e=>{
   if((e.key==="Enter"||e.key===" ")&&e.target&&e.target.dataset&&e.target.dataset.bd){ e.preventDefault(); e.target.click(); return; }
   if(e.key!=="Escape") return;
@@ -7210,7 +7223,7 @@ document.addEventListener("submit", async e=>{
     if(amt==null) return;
     const date=$("#date").value||today(), note=$("#note").value.trim();
     const from=acct($("#from").value);
-    const purpose = sheetType==="income"?"in":(sheetType==="expense"?"expense":"either");
+    const purpose = sheetType==="income"?"in":(sheetType==="expense"?"expense":(sheetType==="transfer"&&xferMode!=="external"?"transfer":"either"));
     if(!assertPayAccount(from, purpose)) return;
     let walletId = null, walletCur = from.cur;
     if(from.type==="forex" && sheetType==="expense"){
@@ -7244,11 +7257,18 @@ document.addEventListener("submit", async e=>{
           postings:[{acct:from.id,amt:-amt,cur:from.cur}]};
       }else{
         const to=acct($("#to").value);
-        if(!assertPayAccount(to, "either")) return;
+        if(!assertPayAccount(to, "transfer")) return;
         if(!to||from.id===to.id){ alert("Choose two different accounts of yours."); return; }
+        if(from.type==="forex"&&to.type==="forex"){ alert("Transfers between two Forex cards aren’t supported yet. Move it through a bank or cash account."); return; }
+        const card=from.type==="forex"?from:(to.type==="forex"?to:null);
+        const wallet=card&&forexWallets(card).find(x=>x.id===$(card===from?"#fromWallet":"#toWallet")?.value);
+        if(card&&!wallet){ alert("Choose a currency wallet on this Forex card."); return; }
+        const fromCur=card===from?wallet.cur:from.cur, toCur=card===to?wallet.cur:to.cur;
+        if(card===from&&amt>Number(wallet.balance)+0.005&&!confirm("Wallet balance is "+fmt(wallet.balance,wallet.cur)+". This transfer will make it negative. Continue?")) return;
         let recv=amt;
-        if(from.cur!==to.cur){ recv=rejectAmt(($("#recv")||{}).value,{required:true,positive:true,maxDecimals:2}); if(recv==null) return; }
-        t={type:"transfer",date,note,recipientBankId:"",recipientBank:null,postings:[{acct:from.id,amt:-amt,cur:from.cur},{acct:to.id,amt:recv,cur:to.cur}]};
+        if(fromCur!==toCur){ recv=rejectAmt(($("#recv")||{}).value,{required:true,positive:true,maxDecimals:2}); if(recv==null) return; }
+        t={type:"transfer",date,note,recipientBankId:"",recipientBank:null,postings:[{acct:from.id,amt:-amt,cur:fromCur},{acct:to.id,amt:recv,cur:toCur}]};
+        if(card) Object.assign(t,{forexAcct:card.id,walletId:wallet.id,walletCur:wallet.cur,amount:card===from?amt:recv,forexMovementApplied:true,fxRate:(S.fx&&S.fx[wallet.cur])||S.rate||1});
       }
     }else{
       const sign=sheetType==="income"?1:-1;
@@ -7266,6 +7286,7 @@ document.addEventListener("submit", async e=>{
     }
     const committed=await commitForexAware(()=>{
       const saved=addTxn(t,{skipSave:true});
+      if(t.type==="transfer"&&!forexTxnMovement(saved,false)) throw new Error("Could not update the selected Forex wallet.");
       if(from.type==="forex"&&sheetType==="expense"&&!applyForexMovement(from.id,walletId,-amt)) throw new Error("Could not deduct from the selected Forex wallet.");
       if(sheetType==="expense" && $("#asPurchase")?.checked){
         const item=($("#pitem")?.value||note||chosenCat||"Purchase").trim();
