@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1E40AF">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-ZBFpvz5DvZYoDiWM11Llb3Ms3B9m66cE6XlhIGMX5W4=' 'sha256-ZoMCzFU4rzcVrNglF+E8re4waAjTNJKxnKgYIEEc99U='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-ZBFpvz5DvZYoDiWM11Llb3Ms3B9m66cE6XlhIGMX5W4=' 'sha256-cZhGosiiQuIgXAIHLDhubDtJspgUD+n6Qn3gcyBnX+s='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="./manifest.webmanifest">
@@ -196,6 +196,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible{outline:none;border
 .bar.warn i{background:var(--warn)}
 .bar.out i{background:var(--out)}
 .bar.in i{background:var(--in)}
+[data-bd]{cursor:pointer}
 .hero{padding:6px 2px 4px}
 .hero .big{margin:4px 0}
 .metric-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
@@ -486,8 +487,9 @@ input[type="range"]{accent-color:var(--accent);min-height:32px;height:32px;paddi
 "use strict";
 /* ---------- storage (stays on this phone; nothing is sent anywhere) ---------- */
 const KEY = "myfinance.v1";
-const APP_VERSION = "2.12.6";
+const APP_VERSION = "2.12.7";
 const RELEASES = [
+  {v:"2.12.7", d:"2026-12-25", notes:"Tap a home summary figure to see the accounts, people, investments or transactions behind it."},
   {v:"2.12.6", d:"2026-11-22", notes:"PDF buttons on a section open that report directly. A short report starts on the first page instead of a blank cover. Lending summaries again show principal, interest, the amount outstanding and the transactions. The complete report still asks what to include. The vault and CSV exports are unchanged."},
   {v:"2.12.5", d:"2026-11-22", notes:"PDF reports open in a preview with page controls before you print or save. You choose the sections, dates and layout first. The printed pages use the same report. Lending maths, the vault and CSV exports are unchanged."},
   {v:"2.12.4", d:"2026-11-22", notes:"Forecasts no longer invent SIP dates. Monthly schedules keep their original day, including month-end and leap years. The integrity check warns about more invalid records and does not change them."},
@@ -2723,6 +2725,91 @@ function allocationHtml(owner){
   return `<h2>Asset mix</h2><div class="card"><div class="mix-bar" role="img" aria-label="Asset mix">${seg.map(x=>x.el).join("")}</div><div class="mix-legend">${seg.map((x,i)=>`<div class="mix-row"><span class="mix-name"><i class="dot" style="background:${colors[i%colors.length]}"></i>${esc(x.n)}</span><span class="mix-val"><b class="num">${fmtHide(x.v,S.display)}</b><span class="mix-pct">${Math.round(x.pct)}%</span></span></div>`).join("")}</div></div>`;
 }
 
+const BD_TITLES={assets:"Assets",liab:"Liabilities",cash:"Cash & bank",forex:"Forex cards",inv:"Investments",ins:"Insurance value",owed:"Owed to you",cards:"Cards & overdraft",youowe:"You owe",income:"Income this month",spend:"Spending this month",savings:"Savings this month"};
+function bdAttr(key){ return `data-bd="${key}" role="button" tabindex="0"`; }
+// Items behind a home summary figure. Uses the same rules as wealthBreakdown so rows add up to the tile.
+function breakdownItems(key,owner){
+  const out=[];
+  const add=(name,sub,val,attr)=>{ if(Math.abs(val)>0.004) out.push({name,sub,val,attr}); };
+  const who=o=>owner?"":(o||"Me");
+  if(["cash","cards","forex"].includes(key)){
+    for(const a of S.accounts){
+      if(a.archived||a.type==="demat"||(owner&&(a.owner||"Me")!==owner)) continue;
+      const attr=`data-acct="${esc(a.id)}"`;
+      if(a.type==="forex"){ if(key==="forex") add(a.name,who(a.owner),forexDisplayValue(a).value,attr); continue; }
+      const b=toDisplay(balance(a),a.cur);
+      if(key==="cash" && b>0) add(a.name,who(a.owner),b,attr);
+      if(key==="cards" && b<0) add(a.name,[a.type==="card"?"Card":"Overdraft",who(a.owner)].filter(Boolean).join(" · "),-b,attr);
+    }
+  }
+  if(key==="inv"){
+    for(const a of S.accounts){
+      if(a.archived||a.type!=="demat"||(owner&&(a.owner||"Me")!==owner)) continue;
+      const p=dematPosition(a,dematClaims());
+      if(p.source!=="holdings"&&p.source!=="external-holdings") add(a.name,who(a.owner),toDisplay(p.value,a.cur),`data-acct="${esc(a.id)}"`);
+    }
+    const skip=investmentTotals(owner).skip;
+    for(const h of S.holdings){
+      if((owner&&(h.owner||"Me")!==owner)||skip.has(h.id)) continue;
+      add(h.name,who(h.owner),toDisplay(holdPos(h).v,h.cur),`data-hold="${esc(h.id)}"`);
+    }
+  }
+  if(key==="ins"){
+    for(const p of S.policies||[]){
+      if(owner&&(p.owner||"Me")!==owner) continue;
+      const fv=Number(p.fundValue!=null?p.fundValue:(p.surrenderValue!=null?p.surrenderValue:0))||0;
+      if(fv>0&&getNwPrefs().insuranceCash) add(p.name,who(p.owner),toDisplay(fv,p.cur||S.display||"INR"),`data-pol="${esc(p.id)}"`);
+    }
+  }
+  if(key==="owed"||key==="youowe"){
+    const mine=key==="owed", prefs=getNwPrefs();
+    for(const l of S.lending||[]){
+      const a=acct(l.account);
+      if(owner&&a&&a.owner&&a.owner!==owner) continue;
+      if(owner&&!a&&owner!=="Me") continue;
+      if((l.direction==="lent")!==mine) continue;
+      const p=lendingPosition(l);
+      const v=(!mine||prefs.loansReceivable?toDisplay(p.principalLeft,l.cur):0)+(!mine||prefs.accruedInterest?toDisplay(p.interestLeft,l.cur):0);
+      add(l.person||"Loan","Loan",v,`data-lend="${esc(l.id)}"`);
+    }
+    const contactAttr=name=>{ const c=findContactByName(name); return c?`data-contact="${esc(c.id)}"`:""; };
+    for(const [name,v] of Object.entries(personPos(owner))) if((v>=0)===mine) add(name,"From transfers",Math.abs(v),contactAttr(name));
+    const nets=new Map();
+    for(const t of S.txns||[]){
+      if(t.status!=="posted"||!t.giveTake||(owner&&giveTakeOwner(t)!==owner)) continue;
+      const k=t.contactId||normalizeContactName(t.person)||t.id;
+      const e=nets.get(k)||{name:t.person||"Unnamed",v:0};
+      e.v+=giveTakeTxnValue(t); nets.set(k,e);
+    }
+    for(const e of nets.values()){
+      const r=Math.round(e.v*100)/100;
+      if(mine?r>0.005:r<-0.005) add(e.name,"Give & Take",Math.abs(r),contactAttr(e.name));
+    }
+  }
+  return out.sort((a,b)=>b.val-a.val);
+}
+function breakdownHtml(key,owner){
+  const money=v=>fmtHide(v,S.display);
+  const row=(name,sub,val,attr)=>`<div class="row" ${attr}><div><b>${esc(name)}</b>${sub?`<div class="muted">${esc(sub)}</div>`:""}</div><b class="num">${money(val)}</b></div>`;
+  let total=0, body="";
+  if(["income","spend","savings"].includes(key)){
+    const month=monthKey(today()), totals=monthTotals(month,owner);
+    const list=types=>(S.txns||[]).filter(t=>t.status==="posted"&&monthKey(t.date)===month&&(!owner||t.owner===owner)&&types.includes(t.type)&&t.postings&&t.postings[0]).sort((a,b)=>String(b.date).localeCompare(String(a.date))).map(txnRow).join("");
+    const section=(label,types)=>{ const h=list(types); return h?`<h2>${label}</h2><div class="card">${h}</div>`:""; };
+    total=key==="income"?totals.inc:key==="spend"?totals.exp:totals.inc-totals.exp;
+    if(key!=="spend") body+=section("Income",["income"]);
+    if(key!=="income") body+=section("Spending and refunds",["expense","refund"]);
+  }else if(key==="assets"||key==="liab"){
+    const keys=key==="assets"?["cash","forex","inv","ins","owed"]:["cards","youowe"];
+    const rows=keys.map(k=>{ const v=breakdownItems(k,owner).reduce((n,x)=>n+x.val,0); total+=v; return Math.abs(v)>0.004?row(BD_TITLES[k],"",v,bdAttr(k)):""; }).join("");
+    body=rows?`<div class="card">${rows}</div>`:"";
+  }else{
+    const items=breakdownItems(key,owner);
+    total=items.reduce((n,x)=>n+x.val,0);
+    body=items.length?`<div class="card">${items.map(x=>row(x.name,x.sub,x.val,x.attr)).join("")}</div>`:"";
+  }
+  return `<h2 style="margin-top:0">${BD_TITLES[key]}</h2><div class="muted">${esc(owner||"All family")} · total <b class="num">${money(total)}</b></div>${body||`<p class="muted">Nothing to show yet.</p>`}<button class="btn alt" data-close>Close</button>`;
+}
 function viewHome0(){
   if(!S.accounts.length) return `<div class="home-kicker" style="margin-bottom:8px"><span class="muted" style="font-size:12px;font-weight:650">My Finance</span>${versionLinkHtml()}</div><div class="empty"><div class="empty-title">Welcome to My Finance</div><p>Add your first account to start tracking family money. Everything stays encrypted on this phone.</p><button class="btn" data-newacct>Add an account</button></div>`;
   const owners=["All family",...new Set([...(S.people||[]),...S.accounts.map(a=>a.owner||"Me"),...S.holdings.map(h=>h.owner||"Me"),...(S.policies||[]).map(p=>p.owner||"Me")])];
@@ -2752,13 +2839,13 @@ function viewHome0(){
   const hide=!!S.hideBalances;
   const eye=hide?"Show balances":"Hide balances";
   const pills=[
-    ["Cash & bank", wb.cash+wb.bank+wb.cardAsset, ""],
-    ...(forexVisible()?[ ["Forex cards", wb.forex, ""] ]:[]),
-    ["Investments", wb.holdings+wb.demat, ""],
-    ["Insurance value", wb.insuranceCash, ""],
-    ["Owed to you", wb.owedToYou, ""],
-    ["Cards & overdraft", wb.cardLiab+wb.overdraft, "out"],
-    ["You owe", wb.loansPayable+wb.iouOut, "out"]
+    ["Cash & bank", wb.cash+wb.bank+wb.cardAsset, "", "cash"],
+    ...(forexVisible()?[ ["Forex cards", wb.forex, "", "forex"] ]:[]),
+    ["Investments", wb.holdings+wb.demat, "", "inv"],
+    ["Insurance value", wb.insuranceCash, "", "ins"],
+    ["Owed to you", wb.owedToYou, "", "owed"],
+    ["Cards & overdraft", wb.cardLiab+wb.overdraft, "out", "cards"],
+    ["You owe", wb.loansPayable+wb.iouOut, "out", "youowe"]
   ].filter((x)=>Math.abs(x[1])>0.004);
   const tileNet=Math.round(((wb.cash+wb.bank+wb.cardAsset+wb.forex+wb.demat+wb.holdings+wb.insuranceCash+wb.owedToYou)-(wb.cardLiab+wb.overdraft+wb.loansPayable+wb.iouOut))*100)/100;
   const reconOk=Math.abs(tileNet-Math.round(nw.total*100)/100)<0.05;
@@ -2783,22 +2870,22 @@ function viewHome0(){
     <div class="label">${owner?esc(owner)+" · actual net worth":"Family · actual net worth"}</div>
     <div class="value">${fmtHide(nw.total,S.display)}</div>
     <div class="split">
-      <div><span>Assets</span><b>${fmtHide(nw.assets,S.display)}</b></div>
-      <div><span>Liabilities</span><b>${fmtHide(nw.owed,S.display)}</b></div>
+      <div ${bdAttr("assets")}><span>Assets ›</span><b>${fmtHide(nw.assets,S.display)}</b></div>
+      <div ${bdAttr("liab")}><span>Liabilities ›</span><b>${fmtHide(nw.owed,S.display)}</b></div>
     </div>
     ${nw.coverageInAdjusted?`<div class="muted" style="margin-top:10px;line-height:1.4">Adjusted position <b>${fmtHide(nw.adjusted,S.display)}</b><br><span style="font-size:11px">Includes insurance cover ${fmtHide(nw.insuranceCoverage,S.display)} (not cash you hold)</span></div>`:""}
   </div>
   ${pills.length?`<div class="wealth-grid nw-breakdown">
-    ${pills.map(([label,val,cls])=>`<div class="wealth-pill"><span>${label}</span><b class="num ${cls}">${fmtHide(val,S.display)}</b></div>`).join("")}
+    ${pills.map(([label,val,cls,key])=>`<div class="wealth-pill" ${bdAttr(key)}><span>${label} ›</span><b class="num ${cls}">${fmtHide(val,S.display)}</b></div>`).join("")}
     ${wb.insuranceCoverage>0?`<div class="wealth-pill"><span>Insurance cover</span><b class="num">Excluded</b></div>`:""}
   </div>
   <p class="muted" style="margin-top:4px;font-size:12px;line-height:1.4">Investments are holdings, or a demat account's manual value — not both for the same account. ${forexVisible()?"Forex cards are the balances you entered, converted once. ":""}Insurance value is surrender / fund value only. Cover ${wb.insuranceCoverage>0?fmtHide(wb.insuranceCoverage,S.display)+" is shown separately and ":""}is not in actual net worth.${reconOk?"":" Tile totals do not match net worth — open More and run the check."}</p>
   ${valuationNoteHtml(owner)}`:""}
 
   <div class="card">
-    <div class="row"><span>Income this month</span><b class="num in">${fmtHide(t.inc,S.display)}</b></div>
-    <div class="row"><span>Spending this month</span><b class="num out">${fmtHide(t.exp,S.display)}</b></div>
-    <div class="row"><span>Savings</span><b class="num ${(t.inc-t.exp)<0?"out":"in"}">${fmtHide(t.inc-t.exp,S.display)}</b></div>
+    <div class="row" ${bdAttr("income")}><span>Income this month ›</span><b class="num in">${fmtHide(t.inc,S.display)}</b></div>
+    <div class="row" ${bdAttr("spend")}><span>Spending this month ›</span><b class="num out">${fmtHide(t.exp,S.display)}</b></div>
+    <div class="row" ${bdAttr("savings")}><span>Savings ›</span><b class="num ${(t.inc-t.exp)<0?"out":"in"}">${fmtHide(t.inc-t.exp,S.display)}</b></div>
     <div class="row"><span>Savings rate</span><b class="num">${hide?"••••":(t.inc>0?Math.round((t.inc-t.exp)/t.inc*100)+"%":"—")}</b></div>
   </div>
 
@@ -5981,6 +6068,7 @@ document.addEventListener("click", e=>{
   closePayPanels();
 }, true);
 document.addEventListener("keydown", e=>{
+  if((e.key==="Enter"||e.key===" ")&&e.target&&e.target.dataset&&e.target.dataset.bd){ e.preventDefault(); e.target.click(); return; }
   if(e.key!=="Escape") return;
   if(document.getElementById("pdfPreview")){ e.stopPropagation(); closePdfPreview(); return; }
   if(document.querySelector(".pay-picker.open")){ e.stopPropagation(); closePayPanels(true); return; }
@@ -5989,7 +6077,7 @@ document.addEventListener("keydown", e=>{
 
 /* ---------- events ---------- */
 document.addEventListener("click", async e=>{
-  const el=e.target.closest("[data-tab],[data-editpeople],[data-setowner],[data-delperson],[data-addperson],[data-savepeople],[data-moneyseg],[data-planseg],[data-moneyacctf],[data-moneyholdf],[data-homenwf],[data-actmore],[data-clearfilters],[data-movetofamily],[data-movetocontacts],[data-add],[data-type],[data-snapshot],[data-newlend],[data-lend],[data-lendrec],[data-lendadj],[data-lendexport-open],[data-lendstatement],[data-lendexport],[data-lendpdf],[data-pdf],[data-reconcile],[data-cat],[data-amtchip],[data-editcats],[data-xfermode],[data-catadd],[data-catdel],[data-toggle],[data-holds],[data-holdparse],[data-doholds],[data-csvimp],[data-csvtpl],[data-newacct],[data-newsip],[data-newsalary],[data-salary],[data-editsalary],[data-salarydel],[data-salaryrecv],[data-salarystop],[data-togglesip],[data-togglehide],[data-toggleforex],[data-nwpref],[data-nwprefreset],[data-sortopen],[data-sortkey],[data-dismissonboard],[data-togglesal],[data-sip],[data-newpol],[data-pol],[data-newpur],[data-sipfail],[data-sipstop],[data-editsip],[data-delpol],[data-delpur],[data-refund],[data-newhold],[data-hold],[data-txn],[data-acct],[data-void],[data-restore],[data-filter],[data-archive],[data-edit],[data-change-pass],[data-newbank],[data-newcontact],[data-contact],[data-addmethod],[data-delmethod],[data-delcontact],[data-copymethod],[data-editcontact],[data-editmethod],[data-newdemat],[data-delbank],[data-copybank],[data-copyownbank],[data-releases],[data-readme],[data-bio-enable],[data-bio-disable],[data-bio-unlock],[data-backup-folder],[data-backup-forget],[data-export],[data-csv],[data-import],[data-check],[data-wipe],[data-locknow],[data-paycard],[data-paypick],[data-paytoggle],[data-dematmode],[data-dematvalue],[data-forexdel],[data-fxaddrow],[data-fxdelrow],[data-close]");
+  const el=e.target.closest("[data-tab],[data-editpeople],[data-setowner],[data-delperson],[data-addperson],[data-savepeople],[data-moneyseg],[data-planseg],[data-moneyacctf],[data-moneyholdf],[data-homenwf],[data-actmore],[data-clearfilters],[data-movetofamily],[data-movetocontacts],[data-add],[data-type],[data-snapshot],[data-newlend],[data-lend],[data-lendrec],[data-lendadj],[data-lendexport-open],[data-lendstatement],[data-lendexport],[data-lendpdf],[data-pdf],[data-reconcile],[data-cat],[data-amtchip],[data-editcats],[data-xfermode],[data-catadd],[data-catdel],[data-toggle],[data-holds],[data-holdparse],[data-doholds],[data-csvimp],[data-csvtpl],[data-newacct],[data-newsip],[data-newsalary],[data-salary],[data-editsalary],[data-salarydel],[data-salaryrecv],[data-salarystop],[data-togglesip],[data-togglehide],[data-toggleforex],[data-nwpref],[data-nwprefreset],[data-sortopen],[data-sortkey],[data-dismissonboard],[data-togglesal],[data-sip],[data-newpol],[data-pol],[data-newpur],[data-sipfail],[data-sipstop],[data-editsip],[data-delpol],[data-delpur],[data-refund],[data-newhold],[data-hold],[data-txn],[data-acct],[data-void],[data-restore],[data-filter],[data-archive],[data-edit],[data-change-pass],[data-newbank],[data-newcontact],[data-contact],[data-addmethod],[data-delmethod],[data-delcontact],[data-copymethod],[data-editcontact],[data-editmethod],[data-newdemat],[data-delbank],[data-copybank],[data-copyownbank],[data-releases],[data-readme],[data-bio-enable],[data-bio-disable],[data-bio-unlock],[data-backup-folder],[data-backup-forget],[data-export],[data-csv],[data-import],[data-check],[data-wipe],[data-locknow],[data-paycard],[data-paypick],[data-paytoggle],[data-dematmode],[data-dematvalue],[data-forexdel],[data-fxaddrow],[data-fxdelrow],[data-bd],[data-close]");
   if(!el){ return; }
   const d=el.dataset;
   if(!S || !CK){
@@ -6112,6 +6200,7 @@ document.addEventListener("click", async e=>{
   if("lendexportOpen" in d){openLendingExportSheet();return;}
   if(d.lendstatement){openLendingExportSheet(d.lendstatement);return;}
   if(d.lendexport){exportLendingCSV(d.lendexport);return;}   if(d.lendpdf){exportLendingPDF(d.lendpdf);return;}
+  if(d.bd){ openSheet(breakdownHtml(d.bd, homeOwner==="All family"?null:homeOwner)); return; }
   if(d.lend){ lendingDetailSheet(d.lend); return; }
   if(d.lendadj){ lendingAdjustSheet(d.lendadj); return; }
   if(d.lendrec){lendingPaymentSheet(d.lendrec);return;}
